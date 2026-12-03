@@ -1,16 +1,16 @@
 package config
 
 import (
+	"slices"
+	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
-func TestConfig(t *testing.T) {
+func TestParse(t *testing.T) {
 	testCfg := `---
 exporter:
   address: 127.0.0.1
-  port: 9117
+  port: 9118
 logging:
   level: trace
 default_ns: 99.99.99.99
@@ -18,37 +18,85 @@ resolve:
   subdom.dom.test:
     nameservers:
       - 10.11.12.13
-  dom.foo:
-    nameserver:
-      - 1.2.3.4
+      - 10.11.12.14:5353
   nonameserver.com:
 `
-	var err error
-	cfg := new(Config)
-	if err = yaml.Unmarshal([]byte(testCfg), &cfg); err != nil {
+	cfg, err := Parse(strings.NewReader(testCfg))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Exporter.Address != "127.0.0.1" {
-		t.Fatalf("Expected=127.0.0.1, Got=%s", cfg.Exporter.Address)
-	}
-	if cfg.Exporter.Port != 9117 {
-		t.Fatalf("Expected=9117, Got=%d", cfg.Exporter.Port)
-	}
-	if cfg.Logging.Journal {
-		t.Fatal("Expected Logging.Journal to be False")
+	if got := cfg.ListenAddress(); got != "127.0.0.1:9118" {
+		t.Errorf("ListenAddress: Expected=127.0.0.1:9118, Got=%s", got)
 	}
 	if cfg.Logging.LevelStr != "trace" {
-		t.Fatalf("Unexpected Logging.Level: Expected=trace, Got=%s", cfg.Logging.LevelStr)
+		t.Errorf("Logging.Level: Expected=trace, Got=%s", cfg.Logging.LevelStr)
+	}
+	if cfg.DefaultNS != "99.99.99.99:53" {
+		t.Errorf("DefaultNS: Expected=99.99.99.99:53, Got=%s", cfg.DefaultNS)
+	}
+	want := map[string][]string{
+		"subdom.dom.test":  {"10.11.12.13:53", "10.11.12.14:5353"},
+		"nonameserver.com": {"99.99.99.99:53"},
+	}
+	if len(cfg.Resolve) != len(want) {
+		t.Fatalf("Resolve: Expected %d domains, Got %d", len(want), len(cfg.Resolve))
+	}
+	for domain, ns := range want {
+		if got := cfg.Resolve[domain].Nameservers; !slices.Equal(got, ns) {
+			t.Errorf("Resolve[%s]: Expected=%v, Got=%v", domain, ns, got)
+		}
+	}
+}
+
+func TestParseDefaults(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.ListenAddress(); got != "0.0.0.0:9117" {
+		t.Errorf("ListenAddress: Expected=0.0.0.0:9117, Got=%s", got)
+	}
+	if cfg.Logging.LevelStr != "info" {
+		t.Errorf("Logging.Level: Expected=info, Got=%s", cfg.Logging.LevelStr)
+	}
+	if cfg.DefaultNS != "8.8.8.8:53" {
+		t.Errorf("DefaultNS: Expected=8.8.8.8:53, Got=%s", cfg.DefaultNS)
+	}
+}
+
+func TestAddDNSPort(t *testing.T) {
+	tests := map[string]string{
+		"1.2.3.4":            "1.2.3.4:53",
+		"1.2.3.4:5353":       "1.2.3.4:5353",
+		"ns.example.com":     "ns.example.com:53",
+		"2001:db8::1":        "[2001:db8::1]:53",
+		"[2001:db8::1]":      "[2001:db8::1]:53",
+		"[2001:db8::1]:5353": "[2001:db8::1]:5353",
+	}
+	for in, want := range tests {
+		if got := addDNSPort(in); got != want {
+			t.Errorf("addDNSPort(%q): Expected=%s, Got=%s", in, want, got)
+		}
 	}
 }
 
 func TestFlags(t *testing.T) {
-	f := ParseFlags()
-	expectingConfig := "config.yml"
-	if f.Config != expectingConfig {
-		t.Fatalf("Unexpected config flag: Expected=%s, Got=%s", expectingConfig, f.Config)
+	f, err := ParseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Config != "config.yml" {
+		t.Errorf("Unexpected config flag: Expected=config.yml, Got=%s", f.Config)
 	}
 	if f.Debug {
-		t.Fatal("Unexpected debug flag: Expected=false, Got=true")
+		t.Error("Unexpected debug flag: Expected=false, Got=true")
+	}
+
+	f, err = ParseFlags([]string{"-config", "/etc/foo.yml", "-debug"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Config != "/etc/foo.yml" || !f.Debug {
+		t.Errorf("Unexpected flags: %+v", f)
 	}
 }

@@ -3,7 +3,7 @@ FROM docker.io/library/golang:1.26 AS builder
 # Set up the build environment
 WORKDIR /workdir
 ADD config ./config/
-ADD go.mod go.sum metrics.go main.go ./
+ADD go.mod go.sum *.go ./
 
 # Build for Linux by default
 ARG GOOS=linux
